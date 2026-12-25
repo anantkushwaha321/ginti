@@ -1,0 +1,10 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "minSupportedVersion": 1,
+  "releaseDate": "2026-12-25",
+  "title": "GinTi v1.0.0",
+  "changelog": "Global launch: 1-tap daily delivery & attendance register, 8 currencies, tax support, QR payment links, offline sync, salted-hash + 2FA admin security.",
+  "apkUrl": "",
+  "webNotes": "You are running the latest version of GinTi."
+}
