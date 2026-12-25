@@ -760,7 +760,11 @@ export function AuthFlowPanel({
                 }}
                 className="w-full cursor-pointer text-xs font-medium text-[var(--wl-charcoal-muted)] hover:text-[var(--wl-charcoal-ink)]"
               >
-                {copy.otp.changePhone}
+                {channel === "email"
+                  ? lang === "hi"
+                    ? "ईमेल बदलें"
+                    : "Change email"
+                  : copy.otp.changePhone}
               </button>
             </form>
           )}
@@ -771,8 +775,8 @@ export function AuthFlowPanel({
         <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--brand)]" />
         <span>
           {lang === "hi"
-            ? "पासवर्ड सुरक्षित salted hash में सेव होता है; रीसेट पर WhatsApp OTP जरूरी है।"
-            : "Passwords use salted scrypt hashing; resets always require WhatsApp OTP."}
+            ? "पासवर्ड सुरक्षित salted hash में सेव होता है; रीसेट पर WhatsApp या Email OTP जरूरी है।"
+            : "Passwords use salted scrypt hashing; resets always require WhatsApp or Email OTP."}
         </span>
       </div>
     </div>

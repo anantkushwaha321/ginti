@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getClientIp, safeApiError } from "@/lib/api-auth";
-import { normalizeEmailAddress, requestEmailOtp } from "@/lib/email-otp";
+import { cookieFlags, getClientIp, safeApiError } from "@/lib/api-auth";
+import { EMAIL_OTP_COOKIE_NAME, normalizeEmailAddress, requestEmailOtp } from "@/lib/email-otp";
 import { normalizeWaPhone, requestWhatsappOtp } from "@/lib/openwa";
 import { checkLoginRateLimit, recordFailedLoginAttempt } from "@/lib/security";
 
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      return NextResponse.json({
+      const res = NextResponse.json({
         ok: true,
         channel: "email",
         mode: result.mode,
@@ -52,6 +52,10 @@ export async function POST(req: NextRequest) {
         expiresIn: result.expiresIn,
         ...(result.mode === "demo" && result.demoOtp ? { demoOtp: result.demoOtp } : {}),
       });
+      if (result.otpToken) {
+        res.cookies.set(EMAIL_OTP_COOKIE_NAME, result.otpToken, cookieFlags(600));
+      }
+      return res;
     }
 
     const phone = normalizeWaPhone(body.phone);

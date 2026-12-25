@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { cookieFlags, getClientIp, safeApiError, USER_COOKIE_NAME } from "@/lib/api-auth";
-import { normalizeEmailAddress, verifyEmailOtp } from "@/lib/email-otp";
+import { EMAIL_OTP_COOKIE_NAME, normalizeEmailAddress, verifyEmailOtp } from "@/lib/email-otp";
 import { normalizeWaPhone, verifyWhatsappOtp } from "@/lib/openwa";
 import {
   checkLoginRateLimit,
@@ -59,7 +59,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const check = isEmail ? verifyEmailOtp(email, otp) : await verifyWhatsappOtp(phone, otp);
+    const eotpCookie = req.cookies.get(EMAIL_OTP_COOKIE_NAME)?.value;
+    const check = isEmail
+      ? verifyEmailOtp(email, otp, eotpCookie)
+      : await verifyWhatsappOtp(phone, otp);
     if (!check.ok) {
       recordFailedLoginAttempt(rateKey, 15 * 60_000);
       return NextResponse.json(
@@ -88,6 +91,9 @@ export async function POST(req: NextRequest) {
       passwordSet: hasPassword,
     });
     res.cookies.set(USER_COOKIE_NAME, token, cookieFlags(7 * 24 * 3600));
+    if (isEmail) {
+      res.cookies.set(EMAIL_OTP_COOKIE_NAME, "", cookieFlags(0));
+    }
     return res;
   } catch (err) {
     return safeApiError(err);

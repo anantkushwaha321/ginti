@@ -8,6 +8,7 @@ interface EmailOtpRecord {
   attemptsLeft: number;
 }
 
+export const EMAIL_OTP_COOKIE_NAME = "ginti_eotp";
 const EMAIL_OTP_TTL_MS = 10 * 60_000;
 const EMAIL_OTP_MAX_ATTEMPTS = 5;
 
@@ -24,18 +25,25 @@ function getEmailOtpStore(): Map<string, EmailOtpRecord> {
 }
 
 function getEmailOtpSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) return envSecret;
   if (!g.__gintiEmailOtpSecret) {
-    g.__gintiEmailOtpSecret =
-      process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
+    g.__gintiEmailOtpSecret = crypto.randomBytes(32).toString("hex");
   }
   return g.__gintiEmailOtpSecret;
 }
 
-function signEmailOtp(email: string, otp: string): string {
+function signEmailOtp(email: string, otp: string, expiresAt = 0): string {
   return crypto
     .createHmac("sha256", getEmailOtpSecret())
-    .update(`${email}:${otp}`)
+    .update(`${email}:${expiresAt}:${otp}`)
     .digest("hex");
+}
+
+export function createStatelessEmailOtpToken(email: string, otp: string, expiresAt: number): string {
+  const sig = signEmailOtp(email, otp, expiresAt);
+  const emailB64 = Buffer.from(email, "utf8").toString("base64url");
+  return `${emailB64}.${expiresAt}.${sig}`;
 }
 
 export function normalizeEmailAddress(raw: unknown): string {
@@ -56,6 +64,7 @@ export async function requestEmailOtp(
   message: string;
   expiresIn?: number;
   demoOtp?: string;
+  otpToken?: string;
 }> {
   const email = normalizeEmailAddress(emailInput);
   if (!email) {
@@ -68,12 +77,14 @@ export async function requestEmailOtp(
   }
 
   const otp = String(crypto.randomInt(100000, 1000000));
+  const expiresAt = Date.now() + EMAIL_OTP_TTL_MS;
   const store = getEmailOtpStore();
   store.set(email, {
-    hmac: signEmailOtp(email, otp),
-    expiresAt: Date.now() + EMAIL_OTP_TTL_MS,
+    hmac: signEmailOtp(email, otp, expiresAt),
+    expiresAt,
     attemptsLeft: EMAIL_OTP_MAX_ATTEMPTS,
   });
+  const otpToken = createStatelessEmailOtpToken(email, otp, expiresAt);
 
   const otpSmtpUser = (process.env.OTP_SMTP_USER || process.env.SMTP_USER || "").trim();
   const otpSmtpPass = (process.env.OTP_SMTP_PASS || process.env.SMTP_PASS || "").trim();
@@ -113,10 +124,22 @@ export async function requestEmailOtp(
       status: 200,
       message: `6-digit OTP sent to ${email} from ${otpFromEmail}.`,
       expiresIn: 600,
+      otpToken,
     };
   }
 
-  // Clean fallback when SMTP/Resend keys are not configured yet
+  if (process.env.NODE_ENV === "production" && !process.env.VITEST) {
+    store.delete(email);
+    return {
+      ok: false,
+      mode: "email",
+      status: 503,
+      message:
+        "Email delivery is not configured on this live server. Add RESEND_API_KEY (recommended for Cloudflare) or OTP_SMTP_USER/PASS in your hosting Environment Variables and redeploy.",
+    };
+  }
+
+  // Local dev/test fallback when SMTP/Resend keys are not configured yet
   return {
     ok: true,
     mode: "demo",
@@ -124,12 +147,14 @@ export async function requestEmailOtp(
     message: "Email SMTP password not configured yet — instant preview OTP generated.",
     expiresIn: 600,
     demoOtp: otp,
+    otpToken,
   };
 }
 
 export function verifyEmailOtp(
   emailInput: string,
-  otpInput: string
+  otpInput: string,
+  statelessToken?: string
 ): {
   ok: boolean;
   mode: "email" | "demo";
@@ -150,48 +175,76 @@ export function verifyEmailOtp(
 
   const store = getEmailOtpStore();
   const record = store.get(email);
-  if (!record) {
-    return {
-      ok: false,
-      mode: "email",
-      status: 400,
-      message: "No active Email OTP found. Please request a new code.",
-    };
-  }
+  if (record) {
+    if (Date.now() > record.expiresAt) {
+      store.delete(email);
+      return {
+        ok: false,
+        mode: "email",
+        status: 400,
+        message: "Email OTP expired. Please request a new code.",
+      };
+    }
 
-  if (Date.now() > record.expiresAt) {
+    const expected = Buffer.from(record.hmac, "hex");
+    const actual = Buffer.from(signEmailOtp(email, otp, record.expiresAt), "hex");
+    const matched = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+
+    if (!matched) {
+      record.attemptsLeft -= 1;
+      if (record.attemptsLeft <= 0) {
+        store.delete(email);
+      }
+      return {
+        ok: false,
+        mode: "email",
+        status: 401,
+        message: "Incorrect Email OTP code.",
+        attemptsLeft: Math.max(0, record.attemptsLeft),
+      };
+    }
+
     store.delete(email);
     return {
-      ok: false,
+      ok: true,
       mode: "email",
-      status: 400,
-      message: "Email OTP expired. Please request a new code.",
+      status: 200,
+      message: "Email OTP verified.",
     };
   }
 
-  const expected = Buffer.from(record.hmac, "hex");
-  const actual = Buffer.from(signEmailOtp(email, otp), "hex");
-  const matched = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
-
-  if (!matched) {
-    record.attemptsLeft -= 1;
-    if (record.attemptsLeft <= 0) {
-      store.delete(email);
+  // Stateless serverless fallback via HttpOnly signed cookie (for multi-lambda Vercel)
+  if (statelessToken) {
+    const parts = statelessToken.split(".");
+    if (parts.length === 3) {
+      const [emailB64, expStr, sigHex] = parts;
+      const tokenEmail = Buffer.from(emailB64, "base64url").toString("utf8");
+      const expiresAt = Number(expStr);
+      if (tokenEmail === email && Number.isFinite(expiresAt) && Date.now() <= expiresAt) {
+        const expected = Buffer.from(signEmailOtp(email, otp, expiresAt), "hex");
+        const actual = Buffer.from(sigHex, "hex");
+        if (expected.length === actual.length && crypto.timingSafeEqual(expected, actual)) {
+          return {
+            ok: true,
+            mode: "email",
+            status: 200,
+            message: "Email OTP verified.",
+          };
+        }
+        return {
+          ok: false,
+          mode: "email",
+          status: 401,
+          message: "Incorrect Email OTP code.",
+        };
+      }
     }
-    return {
-      ok: false,
-      mode: "email",
-      status: 401,
-      message: "Incorrect Email OTP code.",
-      attemptsLeft: Math.max(0, record.attemptsLeft),
-    };
   }
 
-  store.delete(email);
   return {
-    ok: true,
+    ok: false,
     mode: "email",
-    status: 200,
-    message: "Email OTP verified.",
+    status: 400,
+    message: "No active Email OTP found. Please request a new code.",
   };
 }
