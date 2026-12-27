@@ -86,10 +86,16 @@ export interface SendAppEmailInput {
 
 export async function sendAppEmail(
   input: SendAppEmailInput
-): Promise<{ delivered: boolean; channel: "sent-resend" | "sent-smtp" | "not-configured"; to: string }> {
+): Promise<{
+  delivered: boolean;
+  channel: "sent-resend" | "sent-smtp" | "not-configured";
+  to: string;
+  errorDetail?: string;
+}> {
   const to = input.to.trim();
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const fromName = input.fromName?.trim() || "GinTi";
+  let lastError = "";
 
   // Provider 1: Resend HTTPS API
   const resendKey = (process.env.RESEND_API_KEY || "").trim();
@@ -119,8 +125,14 @@ export async function sendAppEmail(
       if (res.ok) {
         return { delivered: true, channel: "sent-resend", to };
       }
-    } catch {
-      // Fall through cleanly to SMTP / fallback
+      try {
+        const errJson = (await res.json()) as { message?: string; name?: string };
+        lastError = `Resend (${res.status}): ${errJson.message || errJson.name || "Request rejected"}`;
+      } catch {
+        lastError = `Resend (${res.status}) rejected email request.`;
+      }
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : "Resend network error";
     }
   }
 
@@ -147,12 +159,12 @@ export async function sendAppEmail(
         html: input.html,
       });
       return { delivered: true, channel: "sent-smtp", to };
-    } catch {
-      // Do not crash caller if mail host is unreachable
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : "SMTP delivery failed";
     }
   }
 
-  return { delivered: false, channel: "not-configured", to };
+  return { delivered: false, channel: "not-configured", to, ...(lastError ? { errorDetail: lastError } : {}) };
 }
 
 export async function forwardSupportEmail(

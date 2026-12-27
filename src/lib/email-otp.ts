@@ -133,8 +133,9 @@ export async function requestEmailOtp(
     return {
       ok: false,
       mode: "email",
-      status: 503,
+      status: res.errorDetail ? 502 : 503,
       message:
+        res.errorDetail ||
         "Email delivery is not configured on this live server. Add RESEND_API_KEY (recommended for Cloudflare) or OTP_SMTP_USER/PASS in your hosting Environment Variables and redeploy.",
     };
   }
